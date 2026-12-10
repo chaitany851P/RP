@@ -1,0 +1,4 @@
+mobile_detection/mobile_using_model.pt filter=lfs diff=lfs merge=lfs -text
+smoking.mp4 filter=lfs diff=lfs merge=lfs -text
+eating_detection/Eatingfood.pt filter=lfs diff=lfs merge=lfs -text
+falling.mp4 filter=lfs diff=lfs merge=lfs -text
