@@ -1,45 +1,101 @@
 {
+  "enable_restricted_zones": false,
+  "thresholds": {
+    "zone_grace_frames": 4,
+    "loitering_seconds": 6.0,
+    "proximity_seconds": 5.0,
+    "alert_cooldown_seconds": 3.0,
+    "fall_confirmation_frames": 2,
+    "fall_aspect_ratio": 1.70,
+    "posture_confirmation_frames": 2,
+    "spine_bend_angle_threshold": 45.0,
+    "knee_angle_threshold": 100.0,
+    "lost_track_grace_frames": 30,
+    "confidence_threshold": 0.35,
+    "loitering_max_dispersion_px": 250.0,
+    "eating_confidence_threshold": 0.20,
+    "eating_consecutive_frames": 2,
+    "eating_cooldown_seconds": 3.0,
+    "smoking_confidence_threshold": 0.20,
+    "smoking_consecutive_frames": 2,
+    "smoking_cooldown_seconds": 3.0,
+    "mobile_confidence_threshold": 0.45,
+    "mobile_consecutive_frames": 2,
+    "mobile_cooldown_seconds": 3.0,
+    "fire_confidence_threshold": 0.40,
+    "fire_consecutive_frames": 3,
+    "fire_cooldown_seconds": 3.0
+  },
   "zones": {
+    "DANGER_ZONE_A": {
+      "polygon": [
+        [580, 40],
+        [740, 40],
+        [740, 240],
+        [580, 240]
+      ],
+      "type": "unauthorized_entry",
+      "forbidden": [
+        "unauthorized_entry",
+        "fall"
+      ],
+      "allowed": [],
+      "alert_after_seconds": 0,
+      "is_machine_zone": false,
+      "color": [0, 0, 255]
+    },
+    "MACHINE_OPERATING_BAY": {
+      "polygon": [
+        [880, 0],
+        [1054, 0],
+        [1054, 380],
+        [880, 380]
+      ],
+      "type": "machine_proximity",
+      "forbidden": [
+        "prolonged_exposure",
+        "unsafe_posture",
+        "loitering"
+      ],
+      "allowed": [],
+      "alert_after_seconds": 5,
+      "is_machine_zone": true,
+      "color": [0, 255, 255]
+    },
+    "RESTRICTED_WALKWAY": {
+      "polygon": [
+        [100, 150],
+        [420, 150],
+        [420, 450],
+        [100, 450]
+      ],
+      "type": "loitering",
+      "forbidden": [
+        "loitering"
+      ],
+      "allowed": [],
+      "alert_after_seconds": 6,
+      "is_machine_zone": false,
+      "color": [0, 165, 255]
+    },
     "FAN": {
       "polygon": [
-        [
-          423,
-          104
-        ],
-        [
-          448,
-          102
-        ],
-        [
-          538,
-          82
-        ],
-        [
-          389,
-          117
-        ]
+        [423, 104],
+        [448, 102],
+        [538, 82],
+        [389, 117]
       ],
+      "type": "generic",
       "forbidden": [
         "fall",
-        "eating",
-        "drinking",
-        "phone",
-        "sleeping",
-        "sitting",
         "loitering",
         "unauthorized_entry",
         "unsafe_posture"
       ],
-      "allowed": [
-        "smoking"
-      ],
+      "allowed": [],
       "alert_after_seconds": 10,
       "is_machine_zone": true,
-      "color": [
-        0,
-        0,
-        255
-      ]
+      "color": [255, 100, 0]
     }
   }
 }

@@ -229,8 +229,21 @@ class ZoneSetupTool:
         self.cap.release()
 
     def _save_config(self):
-        # Convert colors to list for JSON serialization
-        config = {"zones": {}}
+        # Preserve existing thresholds if file already exists
+        existing_cfg = {}
+        if os.path.exists(CONFIG_PATH):
+            try:
+                with open(CONFIG_PATH, "r", encoding="utf-8") as f:
+                    existing_cfg = json.load(f)
+            except Exception:
+                pass
+
+        config = existing_cfg if existing_cfg else {}
+        if "thresholds" not in config:
+            from utils.config import DEFAULT_CONFIG
+            config["thresholds"] = DEFAULT_CONFIG["thresholds"].copy()
+
+        config["zones"] = {}
         for name, info in self.zones.items():
             config["zones"][name] = {
                 "polygon": info["polygon"],
@@ -240,7 +253,7 @@ class ZoneSetupTool:
                 "is_machine_zone": info["is_machine_zone"],
                 "color": list(info["color"])
             }
-        with open(CONFIG_PATH, "w") as f:
+        with open(CONFIG_PATH, "w", encoding="utf-8") as f:
             json.dump(config, f, indent=2)
         print(f"\nConfig saved to: {CONFIG_PATH}")
         print("\nGenerated config:")

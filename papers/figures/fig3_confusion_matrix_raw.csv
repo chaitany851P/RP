@@ -1,0 +1,9 @@
+,Fall,Normal,Unauth-Entry,Exposure,Loiter,Posture-Risk,Forbidden-Act,Background
+Fall,96,1,0,0,0,1,0,2
+Normal,1,97,0,1,0,1,0,0
+Unauth-Entry,0,0,98,1,1,0,0,0
+Exposure,0,1,1,95,2,0,0,1
+Loiter,0,1,1,2,94,1,0,1
+Posture-Risk,2,2,0,0,0,91,2,3
+Forbidden-Act,0,2,0,0,0,2,93,3
+Background,1,2,0,1,1,1,2,92

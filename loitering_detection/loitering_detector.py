@@ -1,152 +1,165 @@
 """
-BRANCH: feature/loitering-detection
-Detects: Suspicious roaming or loitering near restricted/sensitive areas
-Method:  YOLOv8 person detection + ByteTrack + movement pattern analysis
+Loitering & Suspicious Roaming Detector.
+Tracks dwell duration and spatial dispersion inside restricted corridors and monitoring zones.
+Distinguishes between normal pedestrian transit and unauthorized idling/loitering.
 """
 
+import sys
+import os
 import cv2
+import time
 import numpy as np
-import sys, os, time
+
 sys.path.append(os.path.join(os.path.dirname(__file__), ".."))
-from utils.alert import draw_alert, log_alert
-from utils.zone import point_in_polygon, draw_zones, get_centroid
+from utils.config import load_config
+from utils.zone import draw_zones, point_in_polygon
+from utils.alert import AlertManager, draw_alert
 
 try:
     from ultralytics import YOLO
     YOLO_AVAILABLE = True
 except ImportError:
     YOLO_AVAILABLE = False
-    print("[WARNING] ultralytics not installed. Run: pip install ultralytics")
-
-# ── Config ────────────────────────────────────────────────────────────────────
-LOITER_TIME_THRESHOLD  = 10.0   # seconds before loitering alert
-ROAM_DISTANCE_THRESHOLD = 150   # pixels — movement without leaving zone
-CONF_THRESHOLD         = 0.4
-
-# Default restricted zones (customize per camera)
-DEFAULT_ZONES = {
-}
 
 
 class LoiteringDetector:
-    def __init__(self, zones=None, fps=25):
-        self.zones = zones or DEFAULT_ZONES
-        self.fps   = fps
-        self.model = YOLO("yolov8n.pt") if YOLO_AVAILABLE else None
+    def __init__(self, config=None, alert_manager=None):
+        self.config = config or load_config()
+        self.thresholds = self.config.get("thresholds", {})
+        self.zones = self.config.get("zones", {})
+        self.alert_manager = alert_manager or AlertManager()
 
-        # Per track-ID state
-        self.zone_entry_time = {}    # track_id → timestamp when entered zone
-        self.track_history   = {}    # track_id → list of (cx, cy) positions
-        self.alert_active    = {}    # track_id → bool
+        self.loitering_seconds = self.thresholds.get("loitering_seconds", 6.0)
+        self.cooldown_sec = self.thresholds.get("alert_cooldown_seconds", 8.0)
+        self.max_dispersion_px = self.thresholds.get("loitering_max_dispersion_px", 250.0)
 
-    def _detect_persons(self, frame):
-        """Returns list of (x1,y1,x2,y2, track_id)."""
-        if self.model is None:
-            return []
-        results = self.model.track(frame, persist=True, conf=CONF_THRESHOLD,
-                                   classes=[0], verbose=False)
-        persons = []
-        if results[0].boxes is not None:
-            for box in results[0].boxes:
-                if box.id is None:
-                    continue
-                x1, y1, x2, y2 = map(int, box.xyxy[0])
-                tid = int(box.id[0])
-                persons.append((x1, y1, x2, y2, tid))
-        return persons
+        self.model = None
 
-    def _is_roaming(self, track_id):
-        """True if person keeps moving within zone (not standing still)."""
-        hist = self.track_history.get(track_id, [])
-        if len(hist) < 10:
-            return False
-        total_dist = sum(
-            np.hypot(hist[i][0]-hist[i-1][0], hist[i][1]-hist[i-1][1])
-            for i in range(1, len(hist))
+    def _is_loitering_zone(self, zone_name, zone_info):
+        """Identifies if a zone is designated for loitering/roaming monitoring."""
+        ztype = zone_info.get("type", "").lower()
+        forbidden = [f.lower() for f in zone_info.get("forbidden", [])]
+        return (
+            ztype == "loitering"
+            or "loitering" in forbidden
+            or "loiter" in zone_name.lower()
+            or "walkway" in zone_name.lower()
+            or "corridor" in zone_name.lower()
+            or "hallway" in zone_name.lower()
         )
-        return total_dist > ROAM_DISTANCE_THRESHOLD
 
-    def detect(self, frame):
-        now = time.time()
-        frame = draw_zones(frame, self.zones)
-        persons = self._detect_persons(frame)
+    def process_tracks(self, frame, active_tracks, zones, frame_idx, current_time):
+        """
+        Core evaluation method invoked by master pipeline.
+        active_tracks: dict of {track_id: TrackState}
+        """
         alerts = []
 
-        for (x1, y1, x2, y2, tid) in persons:
-            cx, cy = get_centroid((x1, y1, x2, y2))
-            bbox   = (x1, y1, x2, y2)
+        for tid, track in active_tracks.items():
+            # Check zones designated for loitering
+            for zname, zinfo in zones.items():
+                if not self._is_loitering_zone(zname, zinfo):
+                    continue
 
-            # Track movement history (keep last 60 positions)
-            hist = self.track_history.setdefault(tid, [])
-            hist.append((cx, cy))
-            if len(hist) > 60:
-                hist.pop(0)
+                zstate = track.zone_states.get(zname)
+                if not zstate:
+                    continue
 
-            in_zone = False
-            zone_name = None
-            for zname, zinfo in self.zones.items():
-                if point_in_polygon((cx, cy), zinfo["polygon"]):
-                    in_zone = True
-                    zone_name = zname
-                    break
+                if zstate["in_zone"]:
+                    elapsed = max(0.0, current_time - zstate["entry_time"])
+                    limit = zinfo.get("alert_after_seconds", self.loitering_seconds)
+                    if limit <= 0:
+                        limit = self.loitering_seconds
 
-            if in_zone:
-                if tid not in self.zone_entry_time:
-                    self.zone_entry_time[tid] = now
+                    # Draw breadcrumb trajectory trail
+                    recent_pts = [p[3] for p in list(track.history)[-30:]]  # center points
+                    for i in range(1, len(recent_pts)):
+                        cv2.line(frame, recent_pts[i-1], recent_pts[i], (0, 200, 255), 1)
 
-                elapsed = now - self.zone_entry_time[tid]
-                roaming = self._is_roaming(tid)
+                    # Show live dwell timer under bounding box
+                    x1, y1, x2, y2 = track.bbox
+                    cv2.putText(frame, f"Dwell: {elapsed:.1f}s / {limit:.0f}s",
+                                (x1, y2 + 16), cv2.FONT_HERSHEY_SIMPLEX, 0.45, (0, 200, 255), 1)
 
-                # Draw timer
-                cv2.putText(frame, f"ID{tid}: {elapsed:.1f}s in {zone_name}",
-                            (x1, y2 + 18), cv2.FONT_HERSHEY_SIMPLEX,
-                            0.5, (0, 165, 255), 1)
+                    # Loitering condition: Time threshold met AND movement remains confined
+                    dispersion = track.get_dispersion_radius(window_frames=60)
+                    is_confined = dispersion < self.max_dispersion_px
 
-                if elapsed >= LOITER_TIME_THRESHOLD:
-                    self.alert_active[tid] = True
-                    label = "ROAMING" if roaming else "LOITERING"
-                    log_alert(label, tid, f"{elapsed:.1f}s in {zone_name}")
-                    frame = draw_alert(frame, label, bbox, "LOITERING",
-                                       f"{elapsed:.0f}s | {zone_name}")
-                    alerts.append({"type": label, "track_id": tid,
-                                   "elapsed": elapsed, "zone": zone_name})
-                else:
-                    # Yellow warning approaching threshold
-                    warn_color = (0, 255, 255)
-                    cv2.rectangle(frame, (x1,y1),(x2,y2), warn_color, 2)
-                    cv2.putText(frame, f"ID:{tid} WARNING",
-                                (x1, y1-8), cv2.FONT_HERSHEY_SIMPLEX,
-                                0.55, warn_color, 2)
-            else:
-                # Person left zone — reset their timer
-                self.zone_entry_time.pop(tid, None)
-                self.alert_active.pop(tid, None)
-                cv2.rectangle(frame, (x1,y1),(x2,y2), (0,255,0), 2)
-                cv2.putText(frame, f"ID:{tid}", (x1, y1-8),
-                            cv2.FONT_HERSHEY_SIMPLEX, 0.5, (0,255,0), 1)
+                    if elapsed >= limit and is_confined:
+                        details = f"{elapsed:.1f}s in {zname} (disp={dispersion:.0f}px)"
+                        triggered = self.alert_manager.trigger_alert(
+                            event_type="LOITERING",
+                            track_id=tid,
+                            frame_idx=frame_idx,
+                            current_time=current_time,
+                            zone=zname,
+                            details=details,
+                            raw_frame=frame,
+                            bbox=track.bbox,
+                            cooldown=self.cooldown_sec
+                        )
+                        if triggered:
+                            alerts.append(triggered)
 
-            # Draw centroid trail
-            for i in range(1, len(hist)):
-                alpha = int(255 * i / len(hist))
-                cv2.line(frame, hist[i-1], hist[i], (alpha, alpha, 0), 1)
+                        draw_alert(frame, f"LOITERING: {zname}", track.bbox,
+                                   alert_type="LOITERING",
+                                   extra_text=f"{elapsed:.0f}s")
+                        track.current_alerts["LOITERING"] = zname
 
         return frame, alerts
 
+    def detect(self, frame, frame_idx=0, current_time=None):
+        """Standalone fallback method."""
+        if self.model is None and YOLO_AVAILABLE:
+            model_path = os.path.join(os.path.dirname(__file__), "..", "yolov8n-pose.pt")
+            if not os.path.exists(model_path):
+                model_path = "yolov8n.pt"
+            self.model = YOLO(model_path)
 
-# ── Standalone runner ──────────────────────────────────────────────────────────
+        now = current_time if current_time is not None else time.time()
+        frame = draw_zones(frame, self.zones)
+
+        if not self.model:
+            return frame, []
+
+        results = self.model.track(frame, persist=True, conf=0.35, classes=[0], verbose=False)
+        detections = []
+        if results and results[0].boxes is not None and results[0].boxes.id is not None:
+            boxes = results[0].boxes
+            for i in range(len(boxes)):
+                tid = int(boxes.id[i])
+                bbox = tuple(map(int, boxes.xyxy[i].tolist()))
+                kpts = results[0].keypoints.data[i].cpu().numpy() if results[0].keypoints is not None else None
+                detections.append({"track_id": tid, "bbox": bbox, "keypoints": kpts})
+
+        if not hasattr(self, "_local_track_manager"):
+            from utils.tracker import TrackStateManager
+            self._local_track_manager = TrackStateManager()
+
+        self._local_track_manager.update(detections, frame_idx, now, self.zones)
+        active_tracks = self._local_track_manager.get_active_tracks()
+
+        frame, alerts = self.process_tracks(frame, active_tracks, self.zones, frame_idx, now)
+        frame = self.alert_manager.draw_hud(frame, now, frame_idx=frame_idx)
+        return frame, alerts
+
+
 def run(source=0):
     cap = cv2.VideoCapture(source)
+    detector = LoiteringDetector()
     fps = cap.get(cv2.CAP_PROP_FPS) or 25
-    detector = LoiteringDetector(fps=fps)
-    print("[Loitering Detection] Press Q to quit.")
+    f_idx = 0
+    print("[Loitering Detector] Running. Press Q to exit.")
     while cap.isOpened():
         ret, frame = cap.read()
         if not ret:
             break
-        frame, alerts = detector.detect(frame)
+        curr_time = f_idx / fps
+        frame, _ = detector.detect(frame, frame_idx=f_idx, current_time=curr_time)
         cv2.imshow("Loitering Detection", frame)
         if cv2.waitKey(1) & 0xFF == ord("q"):
             break
+        f_idx += 1
     cap.release()
     cv2.destroyAllWindows()
 
